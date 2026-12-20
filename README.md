@@ -30,7 +30,8 @@ A single section in the right sidebar, next to **Usage**:
 - **`PEAK` / `OFF-PEAK` badge** — the period you are paying right now.
 - **Countdown to the next switch** — `Peak in 6h 41m → Mon 09:00`.
 - **Why** — `Inside a weekday peak window`, `Weekend: off-peak all day`, or `Mid-Autumn Festival: off-peak all day`.
-- **A 24-hour band** — your whole local day with the peak windows painted red and a marker for now.
+- **Planning line** — the current or nearest off-peak window and how long it runs: `Off-peak until 09:00 · 9h 20m left`, or while peak, `Next off-peak 12:00 → 14:00 · 2h`.
+- **A 24-hour band** — peak windows painted red and a marker for now, with a **`Today` / `Next 24h`** toggle (default **`Next 24h`**) for your local calendar day or a rolling 24-hour window. The rolling view labels local 6-hour clock boundaries on its axis; the choice is kept in memory and resets when the panel is reopened.
 - **Your time zone** and the local times of both peak windows.
 
 It ticks every second, so the countdown is always live.
@@ -93,7 +94,7 @@ The whole schedule is evaluated in **Beijing time (UTC+8, no DST)**, because tha
 2. The Beijing date is **not** a Chinese public holiday, **and**
 3. The Beijing time falls in `09:00–12:00` or `14:00–18:00`.
 
-Everything else is off-peak. The **next switch** is found by scanning forward from now to the first minute where that answer flips — which naturally skips nights, weekends, and even the nine-day Spring Festival.
+Everything else is off-peak. The **next switch** is found by walking the Beijing `09:00`, `12:00`, `14:00`, and `18:00` boundaries forward from now to the first instant where that answer flips — which naturally skips nights, weekends, and even the nine-day Spring Festival.
 
 ## 🌍 Time zones
 
@@ -101,19 +102,39 @@ The clock renders the *result* in the time zone of the machine viewing the panel
 
 ## 🎌 Holidays
 
-Chinese public holidays for **2026** are hardcoded in [`peak.ts`](peak.ts) (`CN_HOLIDAYS_2026`), as inclusive Beijing calendar dates:
+Chinese public holidays for **2026** and **2027** live in [`holidays.ts`](holidays.ts) (`CN_HOLIDAYS_BY_YEAR`), as inclusive Beijing calendar dates:
 
-```ts
-{ label: 'Spring Festival', from: '2026-02-15', to: '2026-02-23' },
-```
+| Holiday | 2026 | 2027 |
+| --- | --- | --- |
+| New Year's Day | `01-01 .. 01-03` | `01-01 .. 01-03` |
+| Spring Festival | `02-15 .. 02-23` | `02-05 .. 02-13` |
+| Qingming Festival | `04-04 .. 04-06` | `04-03 .. 04-05` |
+| Labour Day | `05-01 .. 05-05` | `05-01 .. 05-05` |
+| Dragon Boat Festival | `06-19 .. 06-21` | `06-09` |
+| Mid-Autumn Festival | `09-25 .. 09-27` | `09-15` |
+| National Day | `10-01 .. 10-07` | `10-01 .. 10-07` |
 
-The State Council publishes the next year's arrangement late in the current year, so this list needs a yearly refresh. A holiday that falls on a working day is billed at off-peak rates for the whole day, which is why the list matters.
+Each range is stored as a `{ label, from, to }` entry, for example `{ label: 'Spring Festival', from: '2027-02-05', to: '2027-02-13' }`.
+
+The 2027 arrangement comes from the State Council notice 国办发明电〔2026〕10号, published 2026-11-05: <https://www.gov.cn/zhengce/content/202611/content_7085101.htm>.
+
+The holiday list currently covers **2026-01-01 through 2027-12-31** (`HOLIDAYS_COVERED_THROUGH`). A holiday that falls on a working day is billed at off-peak rates for the whole day, which is why the list matters.
+
+> Announced make-up working weekends stay **off-peak**: DeepSeek treats weekends as off-peak all day, so they are deliberately not counted as peak working days here.
+
+The State Council publishes the next year's arrangement in November, so this list needs a yearly refresh:
+
+1. Add the next year's `CN_HOLIDAYS_<year>` block to `CN_HOLIDAYS_BY_YEAR` in `holidays.ts`.
+2. Extend `HOLIDAYS_COVERED_THROUGH` to the new year's `12-31`.
+3. Update the mock dates (and this table) if they display a year-specific day.
+
+DeepSeek's peak rate is **2× the off-peak rate**; off-peak is the base rate.
 
 ## 🛠️ Development
 
 ```sh
 bun add @openchamber/sdk@2.0.1             # dev dependency, not shipped
-bun test peak.test.ts                      # schedule logic, 13 cases
+bun test peak.test.ts                      # schedule logic, 24 cases
 bunx openchamber-guest-bundle main.ts main.js  # build the runtime bundle
 ```
 
@@ -126,7 +147,8 @@ bunx openchamber-guest-bundle main.ts main.js  # build the runtime bundle
 ```
 deepseek-clock/
 ├── package.json      # OpenChamber manifest under "openchamber"
-├── peak.ts           # pure schedule logic (Beijing math, holidays, next switch)
+├── holidays.ts       # Chinese public holiday arrangements (2026–2027)
+├── peak.ts           # pure schedule logic (Beijing math, next switch, off-peak runs)
 ├── peak.test.ts      # unit tests
 ├── main.ts           # panel rendering, ticks every second
 ├── main.js           # built IIFE bundle (committed)

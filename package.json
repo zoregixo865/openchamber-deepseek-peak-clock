@@ -1,6 +1,6 @@
 {
   "name": "openchamber-deepseek-peak-clock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "OpenChamber extension: a live DeepSeek peak / off-peak billing clock for the Work Status panel.",
   "license": "MIT",
