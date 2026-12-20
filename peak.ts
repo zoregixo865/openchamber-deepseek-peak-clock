@@ -12,6 +12,11 @@
  * viewer's own time zone.
  */
 
+import { CN_HOLIDAYS, type Holiday } from './holidays.ts';
+
+export { CN_HOLIDAYS, CN_HOLIDAYS_2026 } from './holidays.ts';
+export type { Holiday, HolidayRange } from './holidays.ts';
+
 export type PeakState = {
   peak: boolean;
   /** Short human-readable explanation, English. */
@@ -21,22 +26,8 @@ export type PeakState = {
   weekend: boolean;
 };
 
-export type Holiday = { label: string; from: string; to: string };
-
-/**
- * Chinese public holidays for 2026, as Beijing calendar dates (inclusive).
- * The State Council publishes the next year's arrangement late in the current
- * year, so this list needs a yearly refresh.
- */
-export const CN_HOLIDAYS_2026: readonly Holiday[] = [
-  { label: "New Year's Day", from: '2026-01-01', to: '2026-01-03' },
-  { label: 'Spring Festival', from: '2026-02-15', to: '2026-02-23' },
-  { label: 'Qingming Festival', from: '2026-04-04', to: '2026-04-06' },
-  { label: 'Labour Day', from: '2026-05-01', to: '2026-05-05' },
-  { label: 'Dragon Boat Festival', from: '2026-06-19', to: '2026-06-21' },
-  { label: 'Mid-Autumn Festival', from: '2026-09-25', to: '2026-09-27' },
-  { label: 'National Day', from: '2026-10-01', to: '2026-10-07' },
-];
+/** Epoch-millisecond interval, `start` inclusive and `end` exclusive. */
+export type TimeInterval = { start: number; end: number };
 
 /** Peak windows as minutes since Beijing midnight. */
 export const PEAK_WINDOWS_MINUTES: ReadonlyArray<readonly [number, number]> = [
@@ -44,11 +35,17 @@ export const PEAK_WINDOWS_MINUTES: ReadonlyArray<readonly [number, number]> = [
   [14 * 60, 18 * 60],
 ];
 
-const BJ_OFFSET_MINUTES = 8 * 60;
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
+const BJ_OFFSET_MINUTES = 8 * 60;
+const BJ_OFFSET_MS = BJ_OFFSET_MINUTES * MINUTE_MS;
 /** Spring Festival runs nine days; 20 days of headroom is plenty. */
 const MAX_LOOKAHEAD_DAYS = 20;
+
+/** Times of day (minutes since Beijing midnight) where the billing state can change. */
+const SWITCH_BOUNDARY_MINUTES: readonly number[] = PEAK_WINDOWS_MINUTES.flatMap(
+  ([start, end]) => [start, end],
+);
 
 const pad2 = (value: number): string => (value < 10 ? `0${value}` : String(value));
 
@@ -77,14 +74,27 @@ export const beijingDateString = (date: Date): string => {
   return `${parts.year}-${pad2(parts.month)}-${pad2(parts.day)}`;
 };
 
+/** Beijing calendar day index containing `timeMs` (day 0 = 1970-01-01 Beijing). */
+const beijingDayIndex = (timeMs: number): number => Math.floor((timeMs + BJ_OFFSET_MS) / DAY_MS);
+
+/** Epoch ms of 00:00 Beijing time on Beijing day `dayIndex`. */
+const beijingDayMidnightMs = (dayIndex: number): number => dayIndex * DAY_MS - BJ_OFFSET_MS;
+
+const beijingDateStringForDay = (dayIndex: number): string => {
+  const date = new Date(dayIndex * DAY_MS);
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
+};
+
+const beijingWeekdayForDay = (dayIndex: number): number => new Date(dayIndex * DAY_MS).getUTCDay();
+
 export const findHoliday = (
   dateString: string,
-  holidays: readonly Holiday[] = CN_HOLIDAYS_2026,
+  holidays: readonly Holiday[] = CN_HOLIDAYS,
 ): Holiday | null => holidays.find((holiday) => dateString >= holiday.from && dateString <= holiday.to) ?? null;
 
 export const peakStateAt = (
   date: Date,
-  holidays: readonly Holiday[] = CN_HOLIDAYS_2026,
+  holidays: readonly Holiday[] = CN_HOLIDAYS,
 ): PeakState => {
   const parts = beijingParts(date);
   const holiday = findHoliday(beijingDateString(date), holidays);
@@ -103,23 +113,140 @@ export const peakStateAt = (
   };
 };
 
+/** Peak intervals on one Beijing calendar day, in ascending order. */
+const peakSegmentsForBeijingDay = (
+  dayIndex: number,
+  holidays: readonly Holiday[],
+): TimeInterval[] => {
+  if (findHoliday(beijingDateStringForDay(dayIndex), holidays)) return [];
+  const weekday = beijingWeekdayForDay(dayIndex);
+  if (weekday === 0 || weekday === 6) return [];
+  const midnight = beijingDayMidnightMs(dayIndex);
+  return PEAK_WINDOWS_MINUTES.map(([start, end]) => ({
+    start: midnight + start * MINUTE_MS,
+    end: midnight + end * MINUTE_MS,
+  }));
+};
+
 /**
- * First instant strictly after `date` at which the billing period flips.
- * Boundaries always fall on a whole minute, so a minute scan is exact.
+ * Peak intervals overlapping `[startMs, endMs)`, clipped to that window and
+ * sorted ascending. Uses Beijing day boundaries rather than a minute scan.
  */
-export const nextSwitchAt = (
-  date: Date,
-  holidays: readonly Holiday[] = CN_HOLIDAYS_2026,
+export const peakSegmentsBetween = (
+  startMs: number,
+  endMs: number,
+  holidays: readonly Holiday[] = CN_HOLIDAYS,
+): TimeInterval[] => {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return [];
+  const firstDay = beijingDayIndex(startMs);
+  const lastDay = beijingDayIndex(Math.ceil(endMs) - 1);
+  const segments: TimeInterval[] = [];
+  for (let day = firstDay; day <= lastDay; day += 1) {
+    for (const segment of peakSegmentsForBeijingDay(day, holidays)) {
+      const start = Math.max(segment.start, startMs);
+      const end = Math.min(segment.end, endMs);
+      if (start < end) segments.push({ start, end });
+    }
+  }
+  return segments;
+};
+
+const previousPeakEndAtOrBefore = (
+  timeMs: number,
+  holidays: readonly Holiday[],
 ): number | null => {
-  const current = peakStateAt(date, holidays).peak;
-  const start = Math.floor(date.getTime() / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
-  const limit = date.getTime() + MAX_LOOKAHEAD_DAYS * DAY_MS;
-  for (let time = start; time <= limit; time += MINUTE_MS) {
-    if (peakStateAt(new Date(time), holidays).peak !== current) {
-      return time;
+  const firstDay = beijingDayIndex(timeMs);
+  for (let day = firstDay; day >= firstDay - MAX_LOOKAHEAD_DAYS; day -= 1) {
+    const segments = peakSegmentsForBeijingDay(day, holidays);
+    for (let index = segments.length - 1; index >= 0; index -= 1) {
+      const end = segments[index].end;
+      if (end <= timeMs) return end;
     }
   }
   return null;
+};
+
+const nextPeakStartAfter = (
+  timeMs: number,
+  holidays: readonly Holiday[],
+): number | null => {
+  const firstDay = beijingDayIndex(timeMs);
+  for (let day = firstDay; day <= firstDay + MAX_LOOKAHEAD_DAYS; day += 1) {
+    for (const segment of peakSegmentsForBeijingDay(day, holidays)) {
+      if (segment.start > timeMs) return segment.start;
+    }
+  }
+  return null;
+};
+
+const peakEndContaining = (
+  timeMs: number,
+  holidays: readonly Holiday[],
+): number | null => {
+  const day = beijingDayIndex(timeMs);
+  for (const segment of peakSegmentsForBeijingDay(day, holidays)) {
+    if (timeMs >= segment.start && timeMs < segment.end) return segment.end;
+  }
+  return null;
+};
+
+/**
+ * The off-peak run containing `date`, or null when `date` is inside peak.
+ * A run is a maximal contiguous off-peak span `[start, end)` in epoch ms; it can
+ * last days across weekends and holidays.
+ */
+export const offPeakRunAt = (
+  date: Date,
+  holidays: readonly Holiday[] = CN_HOLIDAYS,
+): TimeInterval | null => {
+  const timeMs = date.getTime();
+  if (peakStateAt(date, holidays).peak) return null;
+  const start = previousPeakEndAtOrBefore(timeMs, holidays);
+  const end = nextPeakStartAfter(timeMs, holidays);
+  if (start === null || end === null || end <= start) return null;
+  return { start, end };
+};
+
+/**
+ * The next off-peak run after `date`: the current run when already off-peak,
+ * otherwise the run that starts when the current peak window ends.
+ */
+export const nextOffPeakRun = (
+  date: Date,
+  holidays: readonly Holiday[] = CN_HOLIDAYS,
+): TimeInterval | null => {
+  const timeMs = date.getTime();
+  if (!peakStateAt(date, holidays).peak) return offPeakRunAt(date, holidays);
+  const start = peakEndContaining(timeMs, holidays);
+  if (start === null) return null;
+  const end = nextPeakStartAfter(start, holidays);
+  if (end === null || end <= start) return null;
+  return { start, end };
+};
+
+/**
+ * First instant strictly after `date` at which the billing period flips.
+ * State only changes at Beijing 09:00, 12:00, 14:00, or 18:00, so walking those
+ * boundaries is exact without a minute-by-minute scan.
+ */
+export const nextSwitchAt = (
+  date: Date,
+  holidays: readonly Holiday[] = CN_HOLIDAYS,
+): number | null => {
+  const nowMs = date.getTime();
+  const current = peakStateAt(date, holidays).peak;
+  const limit = nowMs + MAX_LOOKAHEAD_DAYS * DAY_MS;
+  const firstDay = beijingDayIndex(nowMs);
+  for (let day = firstDay; ; day += 1) {
+    const midnight = beijingDayMidnightMs(day);
+    if (midnight + SWITCH_BOUNDARY_MINUTES[0] * MINUTE_MS > limit) return null;
+    for (const minutes of SWITCH_BOUNDARY_MINUTES) {
+      const time = midnight + minutes * MINUTE_MS;
+      if (time <= nowMs) continue;
+      if (time > limit) return null;
+      if (peakStateAt(new Date(time), holidays).peak !== current) return time;
+    }
+  }
 };
 
 /** "2h 14m", "14m", "45s" — a compact countdown. */
